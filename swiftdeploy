@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+
+import sys
+
+def main():
+    if len(sys.argv) < 2:
+        print("Usage: swiftdeploy <command>")
+        sys.exit(1)
+
+    command = sys.argv[1]
+
+    if command == "init":
+        print("Running init...")
+    elif command == "validate":
+        print("Running validate...")
+    elif command == "deploy":
+        print("Running deploy...")
+    elif command == "promote":
+        print("Running promote...")
+    elif command == "teardown":
+        print("Running teardown...")
+    else:
+        print(f"Unknown command: {command}")
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()
