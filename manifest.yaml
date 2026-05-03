@@ -1,0 +1,11 @@
+services:
+  image: swift-deploy-1-node:latest
+  port: 3000
+
+nginx:
+  image: nginx:latest
+  port: 8080
+
+network:
+  name: swiftdeploy-net
+  driver_type: bridge
