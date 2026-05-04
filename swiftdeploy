@@ -58,6 +58,35 @@ def load_manifest():
         print(f"Error parsing YAML: {e}")
         sys.exit(1)
 
+def render_template(template_path, output_path, context):
+    try:
+        with open(template_path, "r") as file:
+            content = file.read()
+
+        for key, value in context.items():
+            placeholder = "{{" + key + "}}"
+            content = content.replace(placeholder, str(value))
+
+        with open(output_path, "w") as file:
+            file.write(content)
+
+        print(f"Generated {output_path}")
+
+    except Exception as e:
+        print(f"Error rendering template: {e}")
+        sys.exit(1)
+
+def build_context(manifest):
+    return {
+        "SERVICE_IMAGE": manifest["services"]["image"],
+        "SERVICE_PORT": manifest["services"]["port"],
+        "NGINX_IMAGE": manifest["nginx"]["image"],
+        "NGINX_PORT": manifest["nginx"]["port"],
+        "NETWORK_NAME": manifest["network"]["name"],
+        "NETWORK_DRIVER": manifest["network"]["driver_type"],
+        "MODE": manifest.get("mode", "stable")
+    }
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: swiftdeploy <command>")
@@ -67,8 +96,19 @@ def main():
 
     if command == "init":
         manifest = load_manifest()
-        print("Manifest loaded successfully:")
-        print(manifest)
+        context = build_context(manifest)
+
+        render_template(
+            "templates/docker-compose.template.yml",
+            "docker-compose.yml",
+            context
+        )
+
+        render_template(
+            "templates/nginx.template.conf",
+            "nginx.conf",
+            context
+        )
         
     elif command == "validate":
         manifest = load_manifest()
