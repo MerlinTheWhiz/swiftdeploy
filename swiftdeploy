@@ -2,6 +2,49 @@
 
 import sys
 import yaml
+import subprocess
+import socket
+
+def print_result(name, success, message=""):
+    status = "PASS" if success else "FAIL"
+    print(f"[{status}] {name} - {message}")
+
+def validate_docker_image(image_name):
+    try:
+        result = subprocess.run(
+            ["docker", "images", "-q", image_name],
+            capture_output=True,
+            text=True
+        )
+        if result.stdout.strip():
+            return True, "Docker image exists"
+        else:
+            return False, "Docker image not found locally"
+    except Exception as e:
+        return False, str(e)
+    
+def validate_port(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        result = s.connect_ex(("localhost", port))
+        if result == 0:
+            return False, f"Port {port} is already in use"
+        else:
+            return True, f"Port {port} is free"
+
+def validate_required_fields(manifest):
+    try:
+        assert manifest["services"]["image"]
+        assert manifest["services"]["port"]
+        assert manifest["nginx"]["image"]
+        assert manifest["nginx"]["port"]
+        assert manifest["network"]["name"]
+        assert manifest["network"]["driver_type"]
+        return True, "All required fields present"
+    except (KeyError, AssertionError):
+        return False, "Missing required fields"
+    
+def validate_nginx_config():
+    return True, "Nginx config validation skipped (not generated yet)"
 
 def load_manifest():
     try:
@@ -28,13 +71,45 @@ def main():
         print(manifest)
         
     elif command == "validate":
-        print("Running validate...")
+        manifest = load_manifest()
+
+        all_passed = True
+
+        # Required fields
+        success, msg = validate_required_fields(manifest)
+        print_result("Required fields", success, msg)
+        all_passed &= success
+
+        # Docker image
+        success, msg = validate_docker_image(manifest["services"]["image"])
+        print_result("Docker image", success, msg)
+        all_passed &= success
+
+        # Port check
+        success, msg = validate_port(manifest["nginx"]["port"])
+        print_result("Nginx port", success, msg)
+        all_passed &= success
+
+        # Nginx config
+        success, msg = validate_nginx_config()
+        print_result("Nginx config", success, msg)
+        all_passed &= success
+
+        if not all_passed:
+            print("\nValidation failed.")
+            sys.exit(1)
+        else:
+            print("\nValidation passed.")
+
     elif command == "deploy":
         print("Running deploy...")
+
     elif command == "promote":
         print("Running promote...")
+
     elif command == "teardown":
         print("Running teardown...")
+
     else:
         print(f"Unknown command: {command}")
         sys.exit(1)
