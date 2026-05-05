@@ -4,6 +4,30 @@ import sys
 import yaml
 import subprocess
 import socket
+import time
+import urllib.request
+
+def wait_for_health(port, timeout=60):
+    url = f"http://localhost:{port}/healthz"
+    start = time.time()
+
+    while time.time() - start < timeout:
+        try:
+            with urllib.request.urlopen(url) as response:
+                if response.status == 200:
+                    print("Service is healthy!")
+                    return True
+        except:
+            pass
+
+        print("Waiting for service to be healthy...")
+        time.sleep(2)
+
+    return False
+
+def run_command(command):
+    result = subprocess.run(command, shell=True)
+    return result.returncode == 0
 
 def print_result(name, success, message=""):
     status = "PASS" if success else "FAIL"
@@ -87,6 +111,21 @@ def build_context(manifest):
         "MODE": manifest.get("mode", "stable")
     }
 
+def run_init(manifest):
+    context = build_context(manifest)
+
+    render_template(
+        "templates/docker-compose.template.yml",
+        "docker-compose.yml",
+        context
+    )
+
+    render_template(
+        "templates/nginx.template.conf",
+        "nginx.conf",
+        context
+    )
+
 def main():
     if len(sys.argv) < 2:
         print("Usage: swiftdeploy <command>")
@@ -96,19 +135,7 @@ def main():
 
     if command == "init":
         manifest = load_manifest()
-        context = build_context(manifest)
-
-        render_template(
-            "templates/docker-compose.template.yml",
-            "docker-compose.yml",
-            context
-        )
-
-        render_template(
-            "templates/nginx.template.conf",
-            "nginx.conf",
-            context
-        )
+        run_init(manifest)
         
     elif command == "validate":
         manifest = load_manifest()
@@ -142,7 +169,27 @@ def main():
             print("\nValidation passed.")
 
     elif command == "deploy":
-        print("Running deploy...")
+        manifest = load_manifest()
+
+        # Run init
+        print("Running init...")
+        run_init(manifest)
+
+        # Start containers
+        print("Starting containers...")
+        if not run_command("docker compose up -d"):
+            print("Failed to start containers")
+            sys.exit(1)
+
+        # Wait for health
+        print("Checking service health...")
+        nginx_port = manifest["nginx"]["port"]
+
+        if not wait_for_health(nginx_port):
+            print("Deployment failed: service not healthy within timeout")
+            sys.exit(1)
+
+        print("Deployment successful!")
 
     elif command == "promote":
         print("Running promote...")
