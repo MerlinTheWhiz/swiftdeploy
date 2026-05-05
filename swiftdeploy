@@ -110,23 +110,31 @@ def validate_nginx_config():
         if not os.path.exists("nginx.conf"):
             return False, "nginx.conf does not exist"
 
-        result = subprocess.run(
-            ["nginx", "-t", "-c", os.path.abspath("nginx.conf")],
-            capture_output=True,
-            text=True
-        )
+        command = [
+            "docker", "run", "--rm",
+            "-v", f"{os.path.abspath('nginx.conf')}:/etc/nginx/nginx.conf:ro,Z",
+            "nginx",
+            "nginx", "-t"
+        ]
+
+        result = subprocess.run(command, capture_output=True, text=True)
+
+        stderr = result.stderr.lower()
 
         if result.returncode == 0:
-            return True, "Nginx config is valid"
-        else:
-            return False, f"Nginx config invalid: {result.stderr.strip()}"
+            return True, "Nginx config is syntactically valid"
+
+        if "host not found in upstream" in stderr:
+            return True, "Nginx config is syntactically valid (upstream not resolvable outside docker-compose)"
+
+        return False, f"Nginx config invalid: {result.stderr.strip()}"
 
     except FileNotFoundError:
-        return False, "nginx not installed or not available in PATH"
+        return False, "Docker is not installed or not available in PATH"
 
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
-
+    
 def load_manifest():
     try:
         with open("manifest.yaml", "r") as file:
