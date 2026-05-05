@@ -6,6 +6,22 @@ import subprocess
 import socket
 import time
 import urllib.request
+import os
+
+def clean_generated_files():
+    files = ["docker-compose.yml", "nginx.conf"]
+
+    for f in files:
+        if os.path.exists(f):
+            os.remove(f)
+            print(f"Deleted {f}")
+
+def teardown_stack():
+    print("Stopping containers...")
+
+    run_command("docker compose down -v --remove-orphans")
+
+    print("Containers, networks, and volumes removed.")
 
 def wait_for_health(port, timeout=60):
     url = f"http://localhost:{port}/healthz"
@@ -25,6 +41,18 @@ def wait_for_health(port, timeout=60):
 
     return False
 
+def update_manifest(manifest, new_mode):
+    manifest["mode"] = new_mode
+
+    with open("manifest.yaml", "w") as file:
+        yaml.dump(manifest, file)
+
+    print(f"Manifest updated to mode: {new_mode}")
+
+def restart_service():
+    print("Restarting service container...")
+    run_command("docker compose up -d --force-recreate app")
+
 def run_command(command):
     result = subprocess.run(command, shell=True)
     return result.returncode == 0
@@ -32,6 +60,16 @@ def run_command(command):
 def print_result(name, success, message=""):
     status = "PASS" if success else "FAIL"
     print(f"[{status}] {name} - {message}")
+
+def validate_manifest(manifest):
+    try:
+        with open("manifest.yaml", "r") as file:
+            yaml.safe_load(file)
+        return True, "Manifest exists and is valid YAML"
+    except FileNotFoundError:
+        return False, "manifest.yaml not found"
+    except yaml.YAMLError as e:
+        return False, f"Invalid YAML format: {e}"
 
 def validate_docker_image(image_name):
     try:
@@ -68,7 +106,26 @@ def validate_required_fields(manifest):
         return False, "Missing required fields"
     
 def validate_nginx_config():
-    return True, "Nginx config validation skipped (not generated yet)"
+    try:
+        if not os.path.exists("nginx.conf"):
+            return False, "nginx.conf does not exist"
+
+        result = subprocess.run(
+            ["nginx", "-t", "-c", os.path.abspath("nginx.conf")],
+            capture_output=True,
+            text=True
+        )
+
+        if result.returncode == 0:
+            return True, "Nginx config is valid"
+        else:
+            return False, f"Nginx config invalid: {result.stderr.strip()}"
+
+    except FileNotFoundError:
+        return False, "nginx not installed or not available in PATH"
+
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
 
 def load_manifest():
     try:
@@ -142,6 +199,11 @@ def main():
 
         all_passed = True
 
+        # Manifests exist + valid YAML
+        success, msg = validate_manifest(manifest)
+        print_result("Manifest", success, msg)
+        all_passed &= success
+
         # Required fields
         success, msg = validate_required_fields(manifest)
         print_result("Required fields", success, msg)
@@ -192,10 +254,54 @@ def main():
         print("Deployment successful!")
 
     elif command == "promote":
-        print("Running promote...")
+        if len(sys.argv) < 3:
+            print("Usage: swiftdeploy promote [canary|stable]")
+            sys.exit(1)
+
+        target_mode = sys.argv[2]
+
+        if target_mode not in ["canary", "stable"]:
+            print("Invalid mode. Use canary or stable.")
+            sys.exit(1)
+
+        manifest = load_manifest()
+
+        print(f"Promoting to {target_mode}...")
+
+        # update manifest
+        update_manifest(manifest, target_mode)
+
+        manifest = load_manifest()
+
+        # regenerate configs
+        run_init(manifest)
+
+        # restart only app
+        restart_service()
+
+        # confirm via health check
+        port = manifest["nginx"]["port"]
+
+        print("Verifying new mode...")
+
+        if wait_for_health(port):
+            print(f"Successfully promoted to {target_mode}")
+        else:
+            print("Promotion failed: service unhealthy")
+            sys.exit(1)
 
     elif command == "teardown":
-        print("Running teardown...")
+        clean = "--clean" in sys.argv
+
+        print("Tearing down SwiftDeploy stack...")
+
+        teardown_stack()
+
+        if clean:
+            print("Cleaning generated files...")
+            clean_generated_files()
+
+        print("Teardown complete.")
 
     else:
         print(f"Unknown command: {command}")

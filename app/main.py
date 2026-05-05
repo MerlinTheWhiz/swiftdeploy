@@ -5,22 +5,18 @@ import random
 
 app = Flask(__name__)
 
-# Environment variables
 MODE = os.getenv("MODE", "stable")
 APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
 START_TIME = time.time()
 
-# Chaos state
 chaos_mode = None
 chaos_config = {}
 
 
-# Helper: uptime
 def get_uptime():
     return int(time.time() - START_TIME)
 
 
-# Middleware: add headers in canary mode
 @app.after_request
 def add_headers(response):
     if MODE == "canary":
@@ -28,7 +24,6 @@ def add_headers(response):
     return response
 
 
-# Route: Home
 @app.route("/", methods=["GET"])
 def home():
     return jsonify({
@@ -39,7 +34,6 @@ def home():
     })
 
 
-# Route: Health check
 @app.route("/healthz", methods=["GET"])
 def health():
     return jsonify({
