@@ -29,6 +29,18 @@ services:
     networks:
       - {{NETWORK_NAME}}
 
+  opa:
+    image: openpolicyagent/opa:latest
+    container_name: swiftdeploy-opa
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--set=decision_logs.console=true", "/policies"]
+    ports:
+      - "8181:8181"
+    volumes:
+      - ./policies:/policies:Z
+    networks:
+      - {{NETWORK_NAME}}
+    restart: always
+
 networks:
   {{NETWORK_NAME}}:
     driver: {{NETWORK_DRIVER}}

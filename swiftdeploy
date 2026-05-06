@@ -7,6 +7,125 @@ import socket
 import time
 import urllib.request
 import os
+import json
+
+
+
+def query_opa(domain, input_data):
+    try:
+        url = f"http://localhost:8181/v1/data/{domain}/allow"
+
+        payload = json.dumps({"input": input_data}).encode()
+
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"}
+        )
+
+        with urllib.request.urlopen(req, timeout=5) as res:
+            response = json.loads(res.read())
+
+            return response
+
+    except Exception as e:
+        return {
+            "error": "OPA_UNAVAILABLE",
+            "reason": str(e),
+            "allow": False
+        }
+
+
+def parse_metrics(raw):
+    lines = raw.split("\n")
+
+    total_requests = 0
+    error_requests = 0
+    latencies = []
+
+    for line in lines:
+        if "http_requests_total" in line:
+            parts = line.split()
+            value = int(parts[-1])
+            total_requests += value
+
+            if "status_code=\"500\"" in line:
+                error_requests += value
+
+        if "http_request_duration_seconds_bucket" in line:
+            parts = line.split()
+            value = int(parts[-1])
+            latencies.append(value)
+
+    return total_requests, error_requests, latencies
+
+
+def compute_error_rate(total, errors):
+    if total == 0:
+        return 0.0
+    return (errors / total) * 100
+
+
+def compute_p99(latencies):
+    if not latencies:
+        return 0
+
+    sorted_vals = sorted(latencies)
+    index = int(0.99 * len(sorted_vals))
+
+    return sorted_vals[index]
+
+
+def pre_promote_check(port):
+    raw = fetch_metrics(port)
+
+    if not raw:
+        return {
+            "allow": False,
+            "reason": "Cannot fetch metrics from service"
+        }
+
+    total, errors, latencies = parse_metrics(raw)
+
+    error_rate = compute_error_rate(total, errors)
+    p99 = compute_p99(latencies)
+
+    input_data = {
+        "error_rate": error_rate,
+        "p99_latency": p99
+    }
+
+    result = query_opa("canary", input_data)
+
+    return result
+
+
+def fetch_metrics(port):
+    try:
+        url = f"http://localhost:{port}/metrics"
+        with urllib.request.urlopen(url, timeout=5) as res:
+            return res.read().decode()
+
+    except Exception as e:
+        print("Failed to fetch metrics:", e)
+        return None
+    
+
+def pre_deploy_check():
+    input_data = {
+        "cpu": os.cpu_count(),
+        "disk": 50  # placeholder for now
+    }
+
+    result = query_opa("infra", input_data)
+
+    # /v1/data/<package>/allow returns {"result": <bool>}, not {"result": {"allow": <bool>}}
+    if not result.get("result", False):
+        print("DEPLOY BLOCKED BY POLICY")
+        print("Reason:", result)
+        return False
+
+    return True
 
 def clean_generated_files():
     files = ["docker-compose.yml", "nginx.conf"]
@@ -241,6 +360,10 @@ def main():
     elif command == "deploy":
         manifest = load_manifest()
 
+        # Run pre-deploy checks
+        if not pre_deploy_check():
+            sys.exit(1)
+
         # Run init
         print("Running init...")
         run_init(manifest)
@@ -283,6 +406,18 @@ def main():
 
         # regenerate configs
         run_init(manifest)
+
+        # pre-promote checks if switching to canary
+        if target_mode == "canary":
+            print("Running pre-promote checks...")
+            result = pre_promote_check(manifest["nginx"]["port"])
+
+            if not result.get("result", False):
+                print("Promotion blocked by policy")
+                print("Reason:", result.get("reason", "Unknown"))
+                sys.exit(1)
+            else:
+                print("Pre-promote checks passed")
 
         # restart only app
         restart_service()
