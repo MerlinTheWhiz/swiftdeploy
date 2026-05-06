@@ -9,7 +9,67 @@ import time
 import urllib.request
 import os
 import json
+from datetime import datetime
 
+
+
+def check_policy_status(error_rate, p99):
+    infra_result = query_opa("infra", {
+        "cpu": 1,
+        "disk": 50
+    })
+
+    canary_result = query_opa("canary", {
+        "error_rate": error_rate,
+        "p99_latency": p99
+    })
+
+    return infra_result, canary_result
+
+
+def status_dashboard(port):
+    history_file = "history.jsonl"
+
+    while True:
+        raw = fetch_metrics(port)
+
+        if not raw:
+            print("Cannot fetch metrics")
+            time.sleep(2)
+            continue
+
+        total, errors, latencies = parse_metrics(raw)
+
+        error_rate = compute_error_rate(total, errors)
+        p99 = compute_p99(latencies)
+
+        rps = total  # simplified (you can refine later)
+
+        os.system("clear")
+
+        print("SWIFTDEPLOY STATUS DASHBOARD")
+        print("----------------------------------")
+        print(f"RPS: {rps}")
+        print(f"Error Rate: {error_rate:.2f}%")
+        print(f"P99 Latency: {p99} ms")
+        print("----------------------------------")
+
+        infra, canary = check_policy_status(error_rate, p99)
+
+        print("\n📜 POLICY STATUS")
+
+        print("Infra Policy:", "PASS" if infra.get("result", {}).get("allow") else "FAIL")
+        print("Canary Policy:", "PASS" if canary.get("result", {}).get("allow") else "FAIL")
+
+        log_entry = {
+            "time": datetime.utcnow().isoformat(),
+            "rps": rps,
+            "error_rate": error_rate,
+            "p99": p99
+        }
+
+        with open(history_file, "a") as f:
+            f.write(json.dumps(log_entry) + "\n")
 
 
 def query_opa(domain, input_data):
@@ -451,6 +511,11 @@ def main():
             clean_generated_files()
 
         print("Teardown complete.")
+
+    elif command == "status":
+        manifest = load_manifest()
+        port = manifest["nginx"]["port"]
+        status_dashboard(port)
 
     else:
         print(f"Unknown command: {command}")
