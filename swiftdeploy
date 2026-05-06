@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from curses import raw
 import sys
 import yaml
 import subprocess
@@ -13,8 +14,7 @@ import json
 
 def query_opa(domain, input_data):
     try:
-        url = f"http://localhost:8181/v1/data/{domain}/allow"
-
+        url = f"http://localhost:8181/v1/data/{domain}"
         payload = json.dumps({"input": input_data}).encode()
 
         req = urllib.request.Request(
@@ -24,9 +24,14 @@ def query_opa(domain, input_data):
         )
 
         with urllib.request.urlopen(req, timeout=5) as res:
-            response = json.loads(res.read())
+            raw = json.loads(res.read().decode())
 
-            return response
+            if "result" in raw:
+                decision = raw["result"]
+            else:
+                decision = raw.get(domain, {})
+
+            return decision
 
     except Exception as e:
         return {
@@ -412,12 +417,13 @@ def main():
             print("Running pre-promote checks...")
             result = pre_promote_check(manifest["nginx"]["port"])
 
-            if not result.get("result", False):
-                print("Promotion blocked by policy")
-                print("Reason:", result.get("reason", "Unknown"))
+            if not result.get("allow", False):
+                print("PROMOTION BLOCKED BY POLICY")
+                print("Reason:", result)
                 sys.exit(1)
             else:
                 print("Pre-promote checks passed")
+                print("Reason:", result)
 
         # restart only app
         restart_service()
