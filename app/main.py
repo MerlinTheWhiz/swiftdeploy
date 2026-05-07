@@ -1,22 +1,9 @@
-from flask import Flask, jsonify, request
 from collections import defaultdict
 import os
-import time
 import random
+import time
 
-request_count = defaultdict(int)
-
-LATENCY_BUCKETS = [0.1, 0.3, 0.5, 1, 2, 5]
-latency_buckets = {b: 0 for b in LATENCY_BUCKETS}
-latency_buckets["+Inf"] = 0
-
-request_durations = []
-
-CHAOS_MAP = {
-    None: 0,
-    "slow": 1,
-    "error": 2
-}
+from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
@@ -24,12 +11,26 @@ MODE = os.getenv("MODE", "stable")
 APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
 START_TIME = time.time()
 
+REQUEST_COUNT = defaultdict(int)
+LATENCY_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+LATENCY_BUCKET_COUNTS = {bucket: 0 for bucket in LATENCY_BUCKETS}
+LATENCY_BUCKET_COUNTS["+Inf"] = 0
+LATENCY_SUM_SECONDS = 0.0
+LATENCY_COUNT = 0
+
+CHAOS_MAP = {
+    None: 0,
+    "slow": 1,
+    "error": 2,
+}
+
 chaos_mode = None
 chaos_config = {}
 
 
 def get_uptime():
     return int(time.time() - START_TIME)
+
 
 @app.before_request
 def start_timer():
@@ -41,98 +42,109 @@ def apply_chaos():
     global chaos_mode, chaos_config
 
     if MODE != "canary":
-        return
+        return None
 
     if chaos_mode == "slow":
-        duration = chaos_config.get("duration", 1)
-        time.sleep(duration)
+        time.sleep(chaos_config.get("duration", 1))
+        return None
 
-    elif chaos_mode == "error":
+    if chaos_mode == "error":
         rate = chaos_config.get("rate", 0.5)
         if random.random() < rate:
             return jsonify({"error": "Injected failure"}), 500
-        
+
+    return None
 
 
 @app.after_request
-def after_request_handler(response): # tracking metrics and adding headers
-    global request_count, latency_buckets, request_durations
+def after_request_handler(response):
+    global LATENCY_SUM_SECONDS, LATENCY_COUNT
 
-    # Add header for canary mode
     if MODE == "canary":
         response.headers["X-Mode"] = "canary"
 
-    # Calculate latency
     duration = time.time() - request.start_time
-    request_durations.append(duration)
+    LATENCY_SUM_SECONDS += duration
+    LATENCY_COUNT += 1
 
-    # Update histogram
     placed = False
-    for b in LATENCY_BUCKETS:
-        if duration <= b:
-            latency_buckets[b] += 1
+    for bucket in LATENCY_BUCKETS:
+        if duration <= bucket:
+            LATENCY_BUCKET_COUNTS[bucket] += 1
             placed = True
             break
 
     if not placed:
-        latency_buckets["+Inf"] += 1
+        LATENCY_BUCKET_COUNTS["+Inf"] += 1
 
-    # Count request
     key = (request.method, request.path, str(response.status_code))
-    request_count[key] += 1
-
+    REQUEST_COUNT[key] += 1
     return response
 
 
 @app.route("/", methods=["GET"])
 def home():
-    return jsonify({
-        "message": "Welcome to SwiftDeploy API",
-        "mode": MODE,
-        "version": APP_VERSION,
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    })
+    return jsonify(
+        {
+            "message": "Welcome to SwiftDeploy API",
+            "mode": MODE,
+            "version": APP_VERSION,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+    )
 
 
 @app.route("/metrics", methods=["GET"])
 def metrics():
-    lines = []
+    lines = [
+        "# HELP http_requests_total Total HTTP requests served.",
+        "# TYPE http_requests_total counter",
+    ]
 
-    # Request count
-    for (method, path, status), count in request_count.items():
+    for (method, path, status), count in sorted(REQUEST_COUNT.items()):
         lines.append(
             f'http_requests_total{{method="{method}",path="{path}",status_code="{status}"}} {count}'
         )
 
-    # Latency histogram
-    cumulative = 0
-    for b in LATENCY_BUCKETS:
-        cumulative += latency_buckets[b]
-        lines.append(
-            f'http_request_duration_seconds_bucket{{le="{b}"}} {cumulative}'
-        )
-
-    # +Inf bucket
-    cumulative += latency_buckets["+Inf"]
-    lines.append(
-        f'http_request_duration_seconds_bucket{{le="+Inf"}} {cumulative}'
+    lines.extend(
+        [
+            "# HELP http_request_duration_seconds HTTP request latency histogram.",
+            "# TYPE http_request_duration_seconds histogram",
+        ]
     )
 
-    # State metrics
-    uptime = int(time.time() - START_TIME)
-    lines.append(f"app_uptime_seconds {uptime}")
-    lines.append(f"app_mode {1 if MODE == 'canary' else 0}")
-    lines.append(f"chaos_active {CHAOS_MAP.get(chaos_mode, 0)}")
+    cumulative = 0
+    for bucket in LATENCY_BUCKETS:
+        cumulative += LATENCY_BUCKET_COUNTS[bucket]
+        lines.append(
+            f'http_request_duration_seconds_bucket{{le="{bucket}"}} {cumulative}'
+        )
 
-    return "\n".join(lines), 200, {"Content-Type": "text/plain"}
+    cumulative += LATENCY_BUCKET_COUNTS["+Inf"]
+    lines.append(f'http_request_duration_seconds_bucket{{le="+Inf"}} {cumulative}')
+    lines.append(f"http_request_duration_seconds_count {LATENCY_COUNT}")
+    lines.append(f"http_request_duration_seconds_sum {LATENCY_SUM_SECONDS}")
+
+    lines.extend(
+        [
+            "# HELP app_uptime_seconds Application uptime in seconds.",
+            "# TYPE app_uptime_seconds gauge",
+            f"app_uptime_seconds {get_uptime()}",
+            "# HELP app_mode Application mode where 0=stable and 1=canary.",
+            "# TYPE app_mode gauge",
+            f"app_mode {1 if MODE == 'canary' else 0}",
+            "# HELP chaos_active Chaos mode where 0=none, 1=slow, 2=error.",
+            "# TYPE chaos_active gauge",
+            f"chaos_active {CHAOS_MAP.get(chaos_mode, 0)}",
+        ]
+    )
+
+    return "\n".join(lines) + "\n", 200, {"Content-Type": "text/plain; version=0.0.4"}
 
 
 @app.route("/healthz", methods=["GET"])
 def health():
-    return jsonify({
-        "status": "ok",
-        "uptime": get_uptime()
-    })
+    return jsonify({"status": "ok", "uptime": get_uptime()})
 
 
 @app.route("/chaos", methods=["POST"])
@@ -143,29 +155,23 @@ def chaos():
         return jsonify({"error": "Chaos only available in canary mode"}), 403
 
     data = request.get_json()
-
     if not data or "mode" not in data:
         return jsonify({"error": "Invalid payload"}), 400
 
     mode = data["mode"]
-
     if mode == "slow":
         chaos_mode = "slow"
         chaos_config = {"duration": data.get("duration", 1)}
-
     elif mode == "error":
         chaos_mode = "error"
         chaos_config = {"rate": data.get("rate", 0.5)}
-
     elif mode == "recover":
         chaos_mode = None
         chaos_config = {}
-
     else:
         return jsonify({"error": "Unknown mode"}), 400
 
     return jsonify({"status": "chaos updated", "mode": chaos_mode})
-
 
 
 if __name__ == "__main__":

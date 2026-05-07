@@ -1,11 +1,18 @@
 services:
   image: swift-deploy-1-node:latest
   port: 3000
-
 nginx:
   image: nginx:latest
   port: 8080
-
 network:
   name: swiftdeploy-net
   driver_type: bridge
+policy:
+  infra:
+    min_disk_free_gb: 10
+    max_cpu_load_1m: 2.0
+  canary:
+    max_error_rate_pct: 1.0
+    max_p99_latency_ms: 500
+    window_seconds: 30
+mode: canary
